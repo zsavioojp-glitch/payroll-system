@@ -1,0 +1,792 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ระบบคิดเงินเดือนพนักงานประจำ</title>
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- React & ReactDOM CDN -->
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+    <!-- Babel for JSX compilation -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <!-- Lucide Icons CDN -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+</head>
+<body class="bg-gray-50 text-gray-850">
+
+    <div id="root"></div>
+
+    <!-- โค้ด React แอปพลิเคชัน -->
+    <script type="text/babel">
+        const { useState, useEffect, useMemo } = React;
+        
+        // ฟังก์ชันโหลดสคริปต์ภายนอกอย่างปลอดภัย
+        const loadScript = (src) => {
+            return new Promise((resolve, reject) => {
+                if (document.querySelector(`script[src="${src}"]`)) {
+                    resolve();
+                    return;
+                }
+                const script = document.createElement('script');
+                script.src = src;
+                script.async = true;
+                script.onload = resolve;
+                script.onerror = reject;
+                document.head.appendChild(script);
+            });
+        };
+
+        function App() {
+            const [employees, setEmployees] = useState([]);
+            const [searchTerm, setSearchTerm] = useState('');
+            const [selectedEmployee, setSelectedEmployee] = useState(null);
+            const [showConfigModal, setShowConfigModal] = useState(false);
+            const [showAddModal, setShowAddModal] = useState(false);
+            const [isEditing, setIsEditing] = useState(false);
+            
+            const [pdfLibrariesLoaded, setPdfLibrariesLoaded] = useState(false);
+            const [pdfLoadingError, setPdfLoadingError] = useState(false);
+
+            const [alertModal, setAlertModal] = useState({
+                show: false,
+                title: '',
+                message: '',
+                type: 'info'
+            });
+
+            const [sheetId, setSheetId] = useState('');
+            const [apiKey, setApiKey] = useState('');
+            const [sheetRange, setSheetRange] = useState('Sheet1!A2:G20');
+            const [isLoading, setIsLoading] = useState(false);
+            const [apiError, setApiError] = useState('');
+            const [apiSuccess, setApiSuccess] = useState('');
+
+            const [employeeForm, setEmployeeForm] = useState({
+                id: '',
+                name: '',
+                salary: 0,
+                commission: 0,
+                noAbsentBonus: 0,
+                absentDeduction: 0,
+                lostMoneyDeduction: 0,
+                advanceWithdraw: 0
+            });
+
+            const initialMockData = [
+                { id: '1', name: 'แม่บ้าน1', salary: 12000, commission: 2500, noAbsentBonus: 400, absentDeduction: 400, lostMoneyDeduction: 500, advanceWithdraw: 6000 },
+                { id: '2', name: 'แม่บ้าน2', salary: 10000, commission: 5000, noAbsentBonus: 1000, absentDeduction: 0, lostMoneyDeduction: 0, advanceWithdraw: 5000 },
+                { id: '3', name: 'PR1', salary: 15000, commission: 0, noAbsentBonus: 0, absentDeduction: 0, lostMoneyDeduction: 0, advanceWithdraw: 7500 },
+                { id: '4', name: 'PR2', salary: 13000, commission: 7500, noAbsentBonus: 0, absentDeduction: 0, lostMoneyDeduction: 0, advanceWithdraw: 6500 },
+                { id: '5', name: 'PART TIME 1', salary: 4000, commission: 0, noAbsentBonus: 0, absentDeduction: 0, lostMoneyDeduction: 0, advanceWithdraw: 2000 },
+                { id: '6', name: 'การตลาด', salary: 6000, commission: 0, noAbsentBonus: 0, absentDeduction: 0, lostMoneyDeduction: 0, advanceWithdraw: 3000 },
+            ];
+
+            const showAlert = (title, message, type = 'info') => {
+                setAlertModal({ show: true, title, message, type });
+            };
+
+            useEffect(() => {
+                const initLibraries = async () => {
+                    try {
+                        await loadScript('https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js');
+                        await loadScript('https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js');
+                        setPdfLibrariesLoaded(true);
+                    } catch (err) {
+                        console.error("Failed to load PDF libraries:", err);
+                        setPdfLoadingError(true);
+                    }
+                };
+                
+                initLibraries();
+
+                const savedData = localStorage.getItem('payroll_employees');
+                if (savedData) {
+                    try {
+                        setEmployees(JSON.parse(savedData));
+                    } catch (e) {
+                        setEmployees(initialMockData);
+                    }
+                } else {
+                    setEmployees(initialMockData);
+                }
+
+                const savedConfig = localStorage.getItem('payroll_sheet_config');
+                if (savedConfig) {
+                    try {
+                        const config = JSON.parse(savedConfig);
+                        setSheetId(config.sheetId || '');
+                        setApiKey(config.apiKey || '');
+                        setSheetRange(config.sheetRange || 'Sheet1!A2:G20');
+                    } catch (e) {}
+                }
+            }, []);
+
+            const saveToLocalStorage = (data) => {
+                localStorage.setItem('payroll_employees', JSON.stringify(data));
+            };
+
+            const fetchGoogleSheetsData = async () => {
+                if (!sheetId || !apiKey) {
+                    setApiError('กรุณากรอก Google Sheet ID และ API Key ให้ครบถ้วน');
+                    return;
+                }
+                
+                setIsLoading(true);
+                setApiError('');
+                setApiSuccess('');
+
+                const url = `https://sheets.googleapis.com/v4/spreadsheets/${sheetId}/values/${encodeURIComponent(sheetRange)}?key=${apiKey}`;
+
+                try {
+                    const response = await fetch(url);
+                    if (!response.ok) {
+                        throw new Error(`HTTP error! status: ${response.status}`);
+                    }
+                    const data = await response.json();
+                    
+                    if (!data.values || data.values.length === 0) {
+                        throw new Error('ไม่พบข้อมูลในแถบที่กำหนด หรือช่วงข้อมูลว่างเปล่า');
+                    }
+
+                    const formattedData = data.values.map((row, index) => {
+                        const parseFloatOrZero = (val) => {
+                            if (!val) return 0;
+                            const cleaned = String(val).replace(/[\s,()]/g, '');
+                            const parsed = parseFloat(cleaned);
+                            return isNaN(parsed) ? 0 : parsed;
+                        };
+
+                        return {
+                            id: String(index + 1),
+                            name: row[0] || `พนักงานแถวที่ ${index + 2}`,
+                            salary: parseFloatOrZero(row[1]),
+                            commission: parseFloatOrZero(row[2]),
+                            noAbsentBonus: parseFloatOrZero(row[3]),
+                            absentDeduction: parseFloatOrZero(row[4]),
+                            lostMoneyDeduction: parseFloatOrZero(row[5]),
+                            advanceWithdraw: parseFloatOrZero(row[6])
+                        };
+                    });
+
+                    setEmployees(formattedData);
+                    saveToLocalStorage(formattedData);
+                    
+                    localStorage.setItem('payroll_sheet_config', JSON.stringify({ sheetId, apiKey, sheetRange }));
+                    
+                    setApiSuccess('เชื่อมต่อสำเร็จ!');
+                    showAlert('ดาวน์โหลดสำเร็จ', 'ดึงข้อมูลพนักงานจาก Google Sheet เรียบร้อยแล้ว!', 'success');
+                    setShowConfigModal(false);
+                } catch (err) {
+                    setApiError(`ดึงข้อมูลไม่สำเร็จ: ${err.message}`);
+                    showAlert('เกิดข้อผิดพลาด', `ไม่สามารถดึงข้อมูลได้: ${err.message}`, 'error');
+                } finally {
+                    setIsLoading(false);
+                }
+            };
+
+            const handleResetToMock = () => {
+                setEmployees(initialMockData);
+                saveToLocalStorage(initialMockData);
+                showAlert('รีเซ็ตสำเร็จ', 'ระบบได้เปลี่ยนกลับเป็นข้อมูลจำลองเริ่มต้นเรียบร้อยแล้ว', 'success');
+            };
+
+            const handleResetAllToZero = () => {
+                if (employees.length === 0) {
+                    showAlert('ไม่พบข้อมูล', 'ไม่มีพนักงานในระบบให้รีเซ็ต', 'info');
+                    return;
+                }
+                const zeroed = employees.map(emp => ({
+                    ...emp,
+                    salary: 0,
+                    commission: 0,
+                    noAbsentBonus: 0,
+                    absentDeduction: 0,
+                    lostMoneyDeduction: 0,
+                    advanceWithdraw: 0
+                }));
+                setEmployees(zeroed);
+                saveToLocalStorage(zeroed);
+                showAlert('รีเซ็ตตัวเลขสำเร็จ', 'ล้างตัวเลขรายรับ-รายจ่ายของทุกคนเป็น 0.00 เรียบร้อยแล้ว! คุณสามารถกดแก้ไขที่รายคนเพื่อป้อนข้อมูลใหม่ได้เลย', 'success');
+            };
+
+            const calculatedEmployees = useMemo(() => {
+                return employees.map(emp => {
+                    const salary = Number(emp.salary || 0);
+                    const commission = Number(emp.commission || 0);
+                    const noAbsentBonus = Number(emp.noAbsentBonus || 0);
+                    const absentDeduction = Number(emp.absentDeduction || 0);
+                    const lostMoneyDeduction = Number(emp.lostMoneyDeduction || 0);
+                    const advanceWithdraw = Number(emp.advanceWithdraw || 0);
+
+                    const totalIncome = salary + commission + noAbsentBonus;
+                    const remainingBalance = totalIncome - absentDeduction - lostMoneyDeduction - advanceWithdraw;
+
+                    return {
+                        ...emp,
+                        salary,
+                        commission,
+                        noAbsentBonus,
+                        absentDeduction,
+                        lostMoneyDeduction,
+                        advanceWithdraw,
+                        totalIncome,
+                        remainingBalance
+                    };
+                });
+            }, [employees]);
+
+            const summary = useMemo(() => {
+                const totalSalary = calculatedEmployees.reduce((acc, emp) => acc + emp.salary, 0);
+                const totalCommission = calculatedEmployees.reduce((acc, emp) => acc + emp.commission, 0);
+                const totalBonus = calculatedEmployees.reduce((acc, emp) => acc + emp.noAbsentBonus, 0);
+                const totalAbsentDeduction = calculatedEmployees.reduce((acc, emp) => acc + emp.absentDeduction, 0);
+                const totalLostMoney = calculatedEmployees.reduce((acc, emp) => acc + emp.lostMoneyDeduction, 0);
+                const totalAdvance = calculatedEmployees.reduce((acc, emp) => acc + emp.advanceWithdraw, 0);
+                
+                const totalIncomeAll = calculatedEmployees.reduce((acc, emp) => acc + emp.totalIncome, 0);
+                const totalRemainingAll = calculatedEmployees.reduce((acc, emp) => acc + emp.remainingBalance, 0);
+
+                return {
+                    count: calculatedEmployees.length,
+                    totalSalary,
+                    totalCommission,
+                    totalBonus,
+                    totalAbsentDeduction,
+                    totalLostMoney,
+                    totalAdvance,
+                    totalIncomeAll,
+                    totalRemainingAll
+                };
+            }, [calculatedEmployees]);
+
+            const filteredEmployees = useMemo(() => {
+                return calculatedEmployees.filter(emp => 
+                    emp.name.toLowerCase().includes(searchTerm.toLowerCase())
+                );
+            }, [calculatedEmployees, searchTerm]);
+
+            const openAddModal = () => {
+                setIsEditing(false);
+                setEmployeeForm({
+                    id: String(Date.now()),
+                    name: '',
+                    salary: 0,
+                    commission: 0,
+                    noAbsentBonus: 0,
+                    absentDeduction: 0,
+                    lostMoneyDeduction: 0,
+                    advanceWithdraw: 0
+                });
+                setShowAddModal(true);
+            };
+
+            const openEditModal = (emp) => {
+                setIsEditing(true);
+                setEmployeeForm({
+                    id: emp.id,
+                    name: emp.name,
+                    salary: emp.salary,
+                    commission: emp.commission,
+                    noAbsentBonus: emp.noAbsentBonus,
+                    absentDeduction: emp.absentDeduction,
+                    lostMoneyDeduction: emp.lostMoneyDeduction,
+                    advanceWithdraw: emp.advanceWithdraw
+                });
+                setShowAddModal(true);
+            };
+
+            const handleDeleteEmployee = (id) => {
+                const updated = employees.filter(emp => emp.id !== id);
+                setEmployees(updated);
+                saveToLocalStorage(updated);
+                if (selectedEmployee && selectedEmployee.id === id) {
+                    setSelectedEmployee(null);
+                }
+                showAlert('ลบสำเร็จ', 'ลบข้อมูลพนักงานออกเรียบร้อยแล้ว', 'success');
+            };
+
+            const handleSaveEmployee = (e) => {
+                e.preventDefault();
+                if (!employeeForm.name.trim()) {
+                    showAlert('กรอกข้อมูลไม่ครบ', 'กรุณาระบุชื่อพนักงาน', 'error');
+                    return;
+                }
+
+                let updated;
+                if (isEditing) {
+                    updated = employees.map(emp => emp.id === employeeForm.id ? {
+                        ...employeeForm,
+                        salary: Number(employeeForm.salary),
+                        commission: Number(employeeForm.commission),
+                        noAbsentBonus: Number(employeeForm.noAbsentBonus),
+                        absentDeduction: Number(employeeForm.absentDeduction),
+                        lostMoneyDeduction: Number(employeeForm.lostMoneyDeduction),
+                        advanceWithdraw: Number(employeeForm.advanceWithdraw)
+                    } : emp);
+                } else {
+                    updated = [...employees, {
+                        ...employeeForm,
+                        id: String(Date.now()),
+                        salary: Number(employeeForm.salary),
+                        commission: Number(employeeForm.commission),
+                        noAbsentBonus: Number(employeeForm.noAbsentBonus),
+                        absentDeduction: Number(employeeForm.absentDeduction),
+                        lostMoneyDeduction: Number(employeeForm.lostMoneyDeduction),
+                        advanceWithdraw: Number(employeeForm.advanceWithdraw)
+                    }];
+                }
+
+                setEmployees(updated);
+                saveToLocalStorage(updated);
+                setShowAddModal(false);
+                showAlert('บันทึกสำเร็จ', 'อัปเดตข้อมูลพนักงานเรียบร้อยแล้ว', 'success');
+            };
+
+            const exportSinglePDF = async (emp) => {
+                const element = document.getElementById(`payslip-${emp.id}`);
+                if (!element) return;
+                
+                if (!window.jspdf || !window.html2canvas) {
+                    showAlert('ระบบยังไม่พร้อม', 'กำลังโหลดเครื่องมือสร้าง PDF... กรุณารอสักครู่แล้วลองอีกครั้ง', 'info');
+                    return;
+                }
+
+                setIsLoading(true);
+                try {
+                    const { jsPDF } = window.jspdf;
+                    const canvas = await html2canvas(element, { scale: 2, useCORS: true, logging: false });
+                    const imgData = canvas.toDataURL('image/png');
+                    
+                    const pdf = new jsPDF('p', 'mm', 'a4');
+                    const imgWidth = 210;
+                    const pageHeight = 295;
+                    const imgHeight = (canvas.height * imgWidth) / canvas.width;
+                    let heightLeft = imgHeight;
+                    let position = 0;
+
+                    pdf.addImage(imgData, 'PNG', 0, position, imgWidth, imgHeight);
+                    heightLeft -= pageHeight;
+
+                    while (heightLeft >= 0) {
+                        position = heightLeft - imgHeight;
+                        pdf.addPage();
+                        pdf.addImage(imgData, 'PNG', 0, position, imgWidth, imgHeight);
+                        heightLeft -= pageHeight;
+                    }
+                    
+                    pdf.save(`สลิปเงินเดือน_${emp.name}.pdf`);
+                    showAlert('ดาวน์โหลดสำเร็จ', `สร้างไฟล์ PDF สลิปเรียบร้อย!`, 'success');
+                } catch (error) {
+                    console.error(error);
+                    showAlert('เกิดข้อผิดพลาด', 'ไม่สามารถดาวน์โหลด PDF ได้สำเร็จ', 'error');
+                } finally {
+                    setIsLoading(false);
+                }
+            };
+
+            const exportAllPDF = async () => {
+                const element = document.getElementById('all-payroll-table-report');
+                if (!element) return;
+                
+                if (!window.jspdf || !window.html2canvas) {
+                    showAlert('ระบบยังไม่พร้อม', 'กำลังโหลดเครื่องมือสร้าง PDF... กรุณารอสักครู่แล้วลองอีกครั้ง', 'info');
+                    return;
+                }
+
+                setIsLoading(true);
+                try {
+                    const { jsPDF } = window.jspdf;
+                    const canvas = await html2canvas(element, { scale: 2, useCORS: true, logging: false });
+                    const imgData = canvas.toDataURL('image/png');
+                    
+                    const pdf = new jsPDF('l', 'mm', 'a4');
+                    const imgWidth = 297;
+                    const pageHeight = 210;
+                    const imgHeight = (canvas.height * imgWidth) / canvas.width;
+                    let heightLeft = imgHeight;
+                    let position = 0;
+
+                    pdf.addImage(imgData, 'PNG', 0, position, imgWidth, imgHeight);
+                    heightLeft -= pageHeight;
+
+                    while (heightLeft >= 0) {
+                        position = heightLeft - imgHeight;
+                        pdf.addPage();
+                        pdf.addImage(imgData, 'PNG', 0, position, imgWidth, imgHeight);
+                        heightLeft -= pageHeight;
+                    }
+                    
+                    pdf.save('รายงานสรุปเงินเดือนพนักงานทั้งหมด.pdf');
+                    showAlert('ดาวน์โหลดสำเร็จ', 'ส่งออกไฟล์รายงานเรียบร้อยแล้ว!', 'success');
+                } catch (error) {
+                    console.error(error);
+                    showAlert('เกิดข้อผิดพลาด', 'ไม่สามารถสร้างไฟล์รายงานได้', 'error');
+                } finally {
+                    setIsLoading(false);
+                }
+            };
+
+            return (
+                <div className="min-h-screen bg-gray-50 text-gray-800 font-sans pb-16">
+                    {/* Header */}
+                    <header className="bg-gradient-to-r from-slate-900 to-indigo-950 text-white shadow-md">
+                        <div className="max-w-7xl mx-auto px-4 py-6 sm:px-6 lg:px-8 flex flex-col md:flex-row justify-between items-center gap-4">
+                            <div className="flex items-center space-x-3">
+                                <div className="bg-amber-500 p-2.5 rounded-lg text-slate-950">
+                                    <i data-lucide="trending-up" class="w-8 h-8"></i>
+                                </div>
+                                <div>
+                                    <h1 className="text-2xl font-bold tracking-tight text-amber-400">ระบบคิดเงินเดือนพนักงานประจำ</h1>
+                                    <p className="text-sm text-slate-300">จัดการข้อมูลรายรับ รายจ่าย ค่าเบิก และเงินรวมพนักงาน</p>
+                                </div>
+                            </div>
+                            
+                            <div className="flex items-center gap-3 w-full md:w-auto justify-end">
+                                <button 
+                                    onClick={() => setShowConfigModal(true)}
+                                    className="flex items-center justify-center gap-1.5 px-4 py-2 bg-slate-800 hover:bg-slate-755 text-white rounded-lg border border-slate-700 transition duration-150 text-sm"
+                                >
+                                    <i data-lucide="database" class="w-4 h-4 text-emerald-450"></i>
+                                    <span>ดึงข้อมูล Google Sheet</span>
+                                </button>
+                                <button 
+                                    onClick={openAddModal}
+                                    className="flex items-center justify-center gap-1.5 px-4 py-2 bg-amber-500 hover:bg-amber-600 text-slate-950 font-semibold rounded-lg transition duration-150 text-sm"
+                                >
+                                    <i data-lucide="plus" class="w-4 h-4"></i>
+                                    <span>เพิ่มพนักงาน</span>
+                                </button>
+                            </div>
+                        </div>
+                    </header>
+
+                    <main className="max-w-7xl mx-auto px-4 py-8 sm:px-6 lg:px-8">
+                        {/* Search & Actions */}
+                        <div className="mb-6 flex flex-col lg:flex-row gap-4 justify-between items-center bg-white p-4 rounded-xl shadow-sm border border-gray-100">
+                            <div className="relative w-full lg:max-w-xs flex items-center">
+                                <input
+                                    type="text"
+                                    placeholder="ค้นหาชื่อพนักงาน..."
+                                    value={searchTerm}
+                                    onChange={(e) => setSearchTerm(e.target.value)}
+                                    className="block w-full pl-4 pr-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-amber-500"
+                                />
+                            </div>
+                            
+                            <div className="flex flex-wrap gap-2 w-full lg:w-auto justify-end items-center">
+                                <button 
+                                    onClick={handleResetToMock}
+                                    className="text-xs text-slate-500 hover:text-slate-800 underline px-2 py-2"
+                                >
+                                    รีเซ็ตกลับเป็นข้อมูลตัวอย่าง
+                                </button>
+
+                                <button 
+                                    onClick={handleResetAllToZero}
+                                    className="flex items-center justify-center gap-1 px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-750 border border-rose-200 rounded-lg text-xs font-semibold transition"
+                                >
+                                    <span>รีเซ็ตค่าเงินเป็น 0 ทั้งหมด</span>
+                                </button>
+
+                                <button 
+                                    onClick={exportAllPDF}
+                                    className="flex items-center justify-center gap-1.5 px-4 py-2 bg-slate-800 hover:bg-slate-900 text-white rounded-lg text-xs font-medium"
+                                >
+                                    <span>Export PDF ทั้งหมด</span>
+                                </button>
+                            </div>
+                        </div>
+
+                        {/* Dashboard Stats */}
+                        <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mb-8">
+                            <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6 flex justify-between items-center">
+                                <div>
+                                    <p className="text-sm font-semibold text-gray-400 uppercase">พนักงานทั้งหมด</p>
+                                    <h3 className="text-3xl font-extrabold text-slate-900 mt-2">{summary.count} คน</h3>
+                                </div>
+                            </div>
+
+                            <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6 flex justify-between items-center">
+                                <div>
+                                    <p className="text-sm font-semibold text-gray-400 uppercase">ยอดรวมเงินทั้งหมด (ก่อนหักเบิก)</p>
+                                    <h3 className="text-3xl font-extrabold text-emerald-600 mt-2">฿{summary.totalIncomeAll.toLocaleString('th-TH', { minimumFractionDigits: 2 })}</h3>
+                                </div>
+                            </div>
+
+                            <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6 flex justify-between items-center">
+                                <div>
+                                    <p className="text-sm font-semibold text-gray-400 uppercase">คงเหลือจ่ายสุทธิ (หักเบิกแล้ว)</p>
+                                    <h3 className="text-3xl font-extrabold text-indigo-700 mt-2">฿{summary.totalRemainingAll.toLocaleString('th-TH', { minimumFractionDigits: 2 })}</h3>
+                                </div>
+                            </div>
+                        </div>
+
+                        {/* Employee Table */}
+                        <div className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden mb-8">
+                            <div className="px-6 py-4 border-b border-gray-100 flex justify-between items-center flex-wrap gap-2">
+                                <h2 className="text-lg font-bold text-slate-950">ข้อมูลตารางเงินเดือนพนักงาน</h2>
+                                <div className="bg-slate-900 text-white text-xs px-3 py-1.5 rounded-lg">
+                                    <strong>ยอดสุทธิทั้งหมด:</strong> ฿{summary.totalRemainingAll.toLocaleString()}
+                                </div>
+                            </div>
+                            
+                            <div className="overflow-x-auto">
+                                <table className="min-w-full divide-y divide-gray-200 text-sm">
+                                    <thead className="bg-slate-900 text-white">
+                                        <tr>
+                                            <th className="px-4 py-3 text-left">ที่</th>
+                                            <th className="px-4 py-3 text-left">ชื่อพนักงาน</th>
+                                            <th className="px-4 py-3 text-right">เงินเดือน</th>
+                                            <th className="px-4 py-3 text-right">ค่าคอม</th>
+                                            <th className="px-4 py-3 text-right">ไม่หยุด</th>
+                                            <th className="px-4 py-3 text-right text-red-300">หักหยุดเกิน</th>
+                                            <th className="px-4 py-3 text-right text-red-300">เงินหาย</th>
+                                            <th className="px-4 py-3 text-right text-amber-300">เบิกล่วงหน้า</th>
+                                            <th className="px-4 py-3 text-right font-bold">ยอดรวม</th>
+                                            <th className="px-4 py-3 text-right text-emerald-300 font-bold">คงเหลือ</th>
+                                            <th className="px-4 py-3 text-center">จัดการ</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody className="bg-white divide-y">
+                                        {filteredEmployees.length === 0 ? (
+                                            <tr>
+                                                <td colSpan="11" className="px-6 py-10 text-center text-gray-500">ไม่พบข้อมูลพนักงาน</td>
+                                            </tr>
+                                        ) : (
+                                            filteredEmployees.map((emp, idx) => (
+                                                <tr key={emp.id} className="hover:bg-gray-50">
+                                                    <td className="px-4 py-3">{idx + 1}</td>
+                                                    <td className="px-4 py-3 font-bold">{emp.name}</td>
+                                                    <td className="px-4 py-3 text-right font-mono">{emp.salary.toLocaleString('th-TH', { minimumFractionDigits: 2 })}</td>
+                                                    <td className="px-4 py-3 text-right font-mono">{emp.commission > 0 ? emp.commission.toLocaleString('th-TH', { minimumFractionDigits: 2 }) : '-'}</td>
+                                                    <td className="px-4 py-3 text-right font-mono text-emerald-600">{emp.noAbsentBonus > 0 ? emp.noAbsentBonus.toLocaleString('th-TH', { minimumFractionDigits: 2 }) : '-'}</td>
+                                                    <td className="px-4 py-3 text-right font-mono text-rose-500">{emp.absentDeduction > 0 ? `(${emp.absentDeduction.toLocaleString('th-TH', { minimumFractionDigits: 2 })})` : '-'}</td>
+                                                    <td className="px-4 py-3 text-right font-mono text-rose-500">{emp.lostMoneyDeduction > 0 ? `(${emp.lostMoneyDeduction.toLocaleString('th-TH', { minimumFractionDigits: 2 })})` : '-'}</td>
+                                                    <td className="px-4 py-3 text-right font-mono text-amber-600">{emp.advanceWithdraw > 0 ? `(${emp.advanceWithdraw.toLocaleString('th-TH', { minimumFractionDigits: 2 })})` : '-'}</td>
+                                                    <td className="px-4 py-3 text-right font-bold bg-slate-50">{emp.totalIncome.toLocaleString('th-TH', { minimumFractionDigits: 2 })}</td>
+                                                    <td className="px-4 py-3 text-right font-bold text-emerald-700 bg-emerald-50/50">{emp.remainingBalance.toLocaleString('th-TH', { minimumFractionDigits: 2 })}</td>
+                                                    <td className="px-4 py-3 text-center">
+                                                        <div className="flex justify-center gap-1">
+                                                            <button onClick={() => setSelectedEmployee(emp)} className="p-1 text-blue-600 hover:bg-blue-50 rounded">👁️</button>
+                                                            <button onClick={() => openEditModal(emp)} className="p-1 text-amber-600 hover:bg-amber-50 rounded">✏️</button>
+                                                            <button onClick={() => handleDeleteEmployee(emp.id)} className="p-1 text-rose-600 hover:bg-rose-50 rounded">🗑️</button>
+                                                        </div>
+                                                    </td>
+                                                </tr>
+                                            ))
+                                        )}
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+
+                        {/* Cards view */}
+                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                            {filteredEmployees.map((emp) => (
+                                <div key={emp.id} className="bg-white rounded-xl shadow-sm border border-gray-150 overflow-hidden">
+                                    <div className="bg-slate-900 text-white px-5 py-4 flex justify-between items-center">
+                                        <div>
+                                            <h3 className="text-base font-bold text-amber-400">{emp.name}</h3>
+                                            <p className="text-xs text-slate-300">EMP-{emp.id}</p>
+                                        </div>
+                                    </div>
+                                    <div className="p-5 space-y-2 text-sm">
+                                        <div className="flex justify-between"><span>เงินเดือน:</span><span className="font-mono">฿{emp.salary.toLocaleString()}</span></div>
+                                        <div className="flex justify-between"><span>ค่าคอมมิชชัน:</span><span className="font-mono">฿{emp.commission.toLocaleString()}</span></div>
+                                        <div className="flex justify-between text-emerald-600"><span>โบนัสไม่หยุดงาน:</span><span className="font-mono">+฿{emp.noAbsentBonus.toLocaleString()}</span></div>
+                                        <div className="flex justify-between text-rose-500"><span>หักหยุดเกิน:</span><span className="font-mono">-฿{emp.absentDeduction.toLocaleString()}</span></div>
+                                        <div className="flex justify-between text-rose-500"><span>หักกรณีเงินหาย:</span><span className="font-mono">-฿{emp.lostMoneyDeduction.toLocaleString()}</span></div>
+                                        <div className="flex justify-between text-amber-600"><span>เบิกเงินล่วงหน้า:</span><span className="font-mono">-฿{emp.advanceWithdraw.toLocaleString()}</span></div>
+                                        <div className="flex justify-between items-center pt-2 border-t font-bold">
+                                            <span>สุทธิ:</span>
+                                            <span className="text-lg text-emerald-700">฿{emp.remainingBalance.toLocaleString()}</span>
+                                        </div>
+                                    </div>
+                                    <div className="bg-gray-50 px-5 py-3 flex gap-2">
+                                        <button onClick={() => openEditModal(emp)} className="flex-1 py-1.5 bg-white border rounded text-xs">แก้ไข</button>
+                                        <button onClick={() => setSelectedEmployee(emp)} className="flex-1 py-1.5 bg-indigo-50 text-indigo-700 rounded text-xs font-semibold">ดูสลิป</button>
+                                    </div>
+                                </div>
+                            ))}
+                        </div>
+                    </main>
+
+                    {/* Modals & Sheet Config (เชื่อมโยงตาม UI เดิม) */}
+                    {showConfigModal && (
+                        <div className="fixed inset-0 bg-slate-900/50 flex items-center justify-center z-50 p-4">
+                            <div className="bg-white rounded-xl shadow-xl w-full max-w-lg overflow-hidden">
+                                <div className="bg-slate-900 text-white px-6 py-4 flex justify-between items-center">
+                                    <h3 className="font-bold text-lg">การเชื่อมต่อ Google Sheets API</h3>
+                                    <button onClick={() => { setShowConfigModal(false); setApiError(''); }} className="text-gray-400 hover:text-white">✕</button>
+                                </div>
+                                <div className="p-6 space-y-4 text-sm">
+                                    <div>
+                                        <label className="block text-xs font-semibold uppercase mb-1">Google Sheet ID</label>
+                                        <input type="text" value={sheetId} onChange={(e) => setSheetId(e.target.value)} placeholder="เช่น 1t3mY-rO6F_uXhB1B9..." className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-amber-500 focus:outline-none" />
+                                    </div>
+                                    <div>
+                                        <label className="block text-xs font-semibold uppercase mb-1">API Key</label>
+                                        <input type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-amber-500 focus:outline-none" />
+                                    </div>
+                                    <div>
+                                        <label className="block text-xs font-semibold uppercase mb-1">ช่วงข้อมูล (เช่น Sheet1!A2:G20)</label>
+                                        <input type="text" value={sheetRange} onChange={(e) => setSheetRange(e.target.value)} className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-amber-500 focus:outline-none" />
+                                    </div>
+                                    {apiError && <p className="text-red-500 text-xs">{apiError}</p>}
+                                </div>
+                                <div className="bg-gray-50 px-6 py-4 flex justify-end gap-2">
+                                    <button onClick={() => setShowConfigModal(false)} className="px-4 py-2 border rounded-lg bg-white">ปิด</button>
+                                    <button onClick={fetchGoogleSheetsData} className="px-4 py-2 bg-slate-900 text-white rounded-lg">ดึงข้อมูล</button>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
+                    {/* Add/Edit Modal */}
+                    {showAddModal && (
+                        <div className="fixed inset-0 bg-slate-900/50 flex items-center justify-center z-50 p-4">
+                            <div className="bg-white rounded-xl shadow-xl w-full max-w-xl overflow-hidden">
+                                <form onSubmit={handleSaveEmployee}>
+                                    <div className="bg-slate-900 text-white px-6 py-4 flex justify-between items-center">
+                                        <h3 className="font-bold text-lg">{isEditing ? 'แก้ไขข้อมูลพนักงาน' : 'เพิ่มพนักงานใหม่'}</h3>
+                                        <button type="button" onClick={() => setShowAddModal(false)} className="text-gray-400 hover:text-white">✕</button>
+                                    </div>
+                                    <div className="p-6 space-y-4">
+                                        <div>
+                                            <label className="block text-xs font-bold text-gray-700 mb-1">ชื่อพนักงาน *</label>
+                                            <input type="text" required value={employeeForm.name} onChange={(e) => setEmployeeForm({ ...employeeForm, name: e.target.value })} className="w-full px-3 py-2 border rounded-lg" />
+                                        </div>
+                                        <div className="grid grid-cols-2 gap-4">
+                                            <div><label className="block text-xs text-gray-700">เงินเดือน</label><input type="number" value={employeeForm.salary} onChange={(e) => setEmployeeForm({ ...employeeForm, salary: e.target.value })} className="w-full px-3 py-2 border rounded-lg" /></div>
+                                            <div><label className="block text-xs text-gray-700">ค่าคอมมิชชัน</label><input type="number" value={employeeForm.commission} onChange={(e) => setEmployeeForm({ ...employeeForm, commission: e.target.value })} className="w-full px-3 py-2 border rounded-lg" /></div>
+                                            <div><label className="block text-xs text-emerald-600">โบนัสไม่หยุดงาน</label><input type="number" value={employeeForm.noAbsentBonus} onChange={(e) => setEmployeeForm({ ...employeeForm, noAbsentBonus: e.target.value })} className="w-full px-3 py-2 border rounded-lg" /></div>
+                                            <div><label className="block text-xs text-rose-500">หักหยุดงานเกิน</label><input type="number" value={employeeForm.absentDeduction} onChange={(e) => setEmployeeForm({ ...employeeForm, absentDeduction: e.target.value })} className="w-full px-3 py-2 border rounded-lg" /></div>
+                                            <div><label className="block text-xs text-rose-500">หักเงินหาย</label><input type="number" value={employeeForm.lostMoneyDeduction} onChange={(e) => setEmployeeForm({ ...employeeForm, lostMoneyDeduction: e.target.value })} className="w-full px-3 py-2 border rounded-lg" /></div>
+                                            <div><label className="block text-xs text-amber-600">เบิกเงินล่วงหน้า</label><input type="number" value={employeeForm.advanceWithdraw} onChange={(e) => setEmployeeForm({ ...employeeForm, advanceWithdraw: e.target.value })} className="w-full px-3 py-2 border rounded-lg" /></div>
+                                        </div>
+                                    </div>
+                                    <div className="bg-gray-50 px-6 py-4 flex justify-end gap-2">
+                                        <button type="button" onClick={() => setShowAddModal(false)} className="px-4 py-2 border rounded-lg bg-white">ยกเลิก</button>
+                                        <button type="submit" className="px-4 py-2 bg-slate-900 text-white rounded-lg">บันทึก</button>
+                                    </div>
+                                </form>
+                            </div>
+                        </div>
+                    )}
+
+                    {/* Payslip Modal */}
+                    {selectedEmployee && (
+                        <div className="fixed inset-0 bg-slate-900/50 flex items-center justify-center z-50 p-4 overflow-y-auto">
+                            <div className="bg-white rounded-xl shadow-xl w-full max-w-lg overflow-hidden">
+                                <div className="bg-slate-900 text-white px-6 py-4 flex justify-between items-center">
+                                    <h3 className="font-bold text-lg">สลิปเงินเดือนตัวอย่าง</h3>
+                                    <button onClick={() => setSelectedEmployee(null)} className="text-gray-400 hover:text-white">✕</button>
+                                </div>
+                                <div className="p-6 bg-gray-50">
+                                    <div id={`payslip-${selectedEmployee.id}`} className="bg-white p-6 border rounded-lg max-w-md mx-auto text-xs">
+                                        <div className="text-center pb-4 border-b-2 border-slate-900">
+                                            <h4 className="text-lg font-bold">สลิปเงินเดือนประจำเดือน</h4>
+                                            <p className="text-gray-500">บริษัท ตัวอย่าง จำกัด</p>
+                                        </div>
+                                        <div className="grid grid-cols-2 py-3 border-b">
+                                            <div><strong>ชื่อพนักงาน:</strong> {selectedEmployee.name}</div>
+                                            <div className="text-right"><strong>รหัส:</strong> EMP-{selectedEmployee.id}</div>
+                                        </div>
+                                        <div className="py-2 space-y-1">
+                                            <div className="flex justify-between"><span>เงินเดือน</span><span>฿{selectedEmployee.salary.toLocaleString()}</span></div>
+                                            {selectedEmployee.commission > 0 && <div className="flex justify-between"><span>ค่าคอมมิชชัน</span><span>฿{selectedEmployee.commission.toLocaleString()}</span></div>}
+                                            {selectedEmployee.noAbsentBonus > 0 && <div className="flex justify-between text-emerald-600"><span>โบนัสไม่หยุดงาน</span><span>฿{selectedEmployee.noAbsentBonus.toLocaleString()}</span></div>}
+                                            {selectedEmployee.absentDeduction > 0 && <div className="flex justify-between text-rose-500"><span>หักหยุดเกิน</span><span>-฿{selectedEmployee.absentDeduction.toLocaleString()}</span></div>}
+                                            {selectedEmployee.lostMoneyDeduction > 0 && <div className="flex justify-between text-rose-500"><span>หักเงินหาย</span><span>-฿{selectedEmployee.lostMoneyDeduction.toLocaleString()}</span></div>}
+                                            {selectedEmployee.advanceWithdraw > 0 && <div className="flex justify-between text-amber-600"><span>เบิกเงินล่วงหน้า</span><span>-฿{selectedEmployee.advanceWithdraw.toLocaleString()}</span></div>}
+                                        </div>
+                                        <div className="mt-2 pt-2 border-t-2 border-dashed flex justify-between font-bold text-sm bg-amber-50 p-2">
+                                            <span>สุทธิ:</span>
+                                            <span className="text-emerald-700">฿{selectedEmployee.remainingBalance.toLocaleString()}</span>
+                                        </div>
+                                    </div>
+                                </div>
+                                <div className="bg-gray-50 px-6 py-4 flex justify-end gap-2">
+                                    <button onClick={() => setSelectedEmployee(null)} className="px-4 py-2 border rounded-lg bg-white">ปิด</button>
+                                    <button onClick={() => exportSinglePDF(selectedEmployee)} className="px-4 py-2 bg-slate-900 text-white rounded-lg">ดาวน์โหลด PDF</button>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
+                    {/* Hidden Report Container */}
+                    <div className="absolute left-[-9999px] top-[-9999px]">
+                        <div id="all-payroll-table-report" className="bg-white p-10 w-[1120px] text-xs">
+                            <h1 className="text-2xl font-bold text-center mb-6">รายงานสรุปเงินเดือนพนักงานทั้งหมด</h1>
+                            <table className="w-full border-collapse border">
+                                <thead className="bg-slate-900 text-white">
+                                    <tr>
+                                        <th className="border p-2">ที่</th>
+                                        <th className="border p-2 text-left">ชื่อพนักงาน</th>
+                                        <th className="border p-2 text-right">เงินเดือน</th>
+                                        <th className="border p-2 text-right">ค่าคอม</th>
+                                        <th className="border p-2 text-right">ไม่หยุด</th>
+                                        <th className="border p-2 text-right">หักหยุด</th>
+                                        <th className="border p-2 text-right">หักเงินหาย</th>
+                                        <th className="border p-2 text-right">เบิกล่วงหน้า</th>
+                                        <th className="border p-2 text-right font-bold">ยอดเงินทั้งหมด</th>
+                                        <th className="border p-2 text-right font-bold">คงเหลือ</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {calculatedEmployees.map((emp, index) => (
+                                        <tr key={emp.id}>
+                                            <td className="border p-2 text-center">{index + 1}</td>
+                                            <td className="border p-2 font-bold">{emp.name}</td>
+                                            <td className="border p-2 text-right">{emp.salary.toLocaleString()}</td>
+                                            <td className="border p-2 text-right">{emp.commission.toLocaleString()}</td>
+                                            <td className="border p-2 text-right">{emp.noAbsentBonus.toLocaleString()}</td>
+                                            <td className="border p-2 text-right">({emp.absentDeduction.toLocaleString()})</td>
+                                            <td className="border p-2 text-right">({emp.lostMoneyDeduction.toLocaleString()})</td>
+                                            <td className="border p-2 text-right">({emp.advanceWithdraw.toLocaleString()})</td>
+                                            <td className="border p-2 text-right bg-gray-55">{emp.totalIncome.toLocaleString()}</td>
+                                            <td className="border p-2 text-right font-bold bg-emerald-50 text-emerald-800">{emp.remainingBalance.toLocaleString()}</td>
+                                        </tr>
+                                    ))}
+                                    <tr className="bg-slate-100 font-bold">
+                                        <td colSpan="2" className="border p-2 text-center">รวมยอดทั้งหมด</td>
+                                        <td className="border p-2 text-right">฿{summary.totalSalary.toLocaleString()}</td>
+                                        <td className="border p-2 text-right">฿{summary.totalCommission.toLocaleString()}</td>
+                                        <td className="border p-2 text-right">฿{summary.totalBonus.toLocaleString()}</td>
+                                        <td className="border p-2 text-right">฿{summary.totalAbsentDeduction.toLocaleString()}</td>
+                                        <td className="border p-2 text-right">฿{summary.totalLostMoney.toLocaleString()}</td>
+                                        <td className="border p-2 text-right">฿{summary.totalAdvance.toLocaleString()}</td>
+                                        <td className="border p-2 text-right">฿{summary.totalIncomeAll.toLocaleString()}</td>
+                                        <td className="border p-2 text-right text-emerald-800">฿{summary.totalRemainingAll.toLocaleString()}</td>
+                                    </tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+
+                    {/* Custom Alert */}
+                    {alertModal.show && (
+                        <div className="fixed inset-0 bg-slate-900/40 flex items-center justify-center z-[9999] p-4">
+                            <div className="bg-white rounded-xl shadow-xl w-full max-w-sm overflow-hidden">
+                                <div className={`px-5 py-4 text-white font-bold flex gap-2 ${alertModal.type === 'success' ? 'bg-emerald-600' : alertModal.type === 'error' ? 'bg-rose-600' : 'bg-slate-950'}`}>
+                                    <span>{alertModal.title}</span>
+                                </div>
+                                <div className="p-5 text-sm">{alertModal.message}</div>
+                                <div className="bg-gray-50 px-5 py-3 flex justify-end">
+                                    <button onClick={() => setAlertModal({ ...alertModal, show: false })} className="px-4 py-1.5 bg-slate-900 text-white rounded-lg text-xs font-semibold">ตกลง</button>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+                </div>
+            );
+        }
+
+        const container = document.getElementById('root');
+        const root = ReactDOM.createRoot(container);
+        root.render(<App />);
+    </script>
+</body>
+</html>
